@@ -1,0 +1,139 @@
+import numpy as np
+import pandas as pd
+
+
+def calculate_inventory_metrics(df, service_level_z=1.65):
+    """Calculates Safety Stock and Reorder Point (ROP) for manufacturing components.
+
+    Parameters:
+    ------------
+    df : pandas.DataFrame
+        DataFrame containing 'component_name', 'daily_demand', and
+        'lead_time_days'.
+    service_level_z : float
+        The Z-score corresponding to the desired service level.
+        Default is 1.65 (corresponds to a 95% service level).
+
+    Returns:
+    ---------
+    pandas.DataFrame: Aggregated component metrics with calculated thresholds.
+    """
+
+    # 1. Group by component to find demand and lead time statistics
+    metrics = (
+        df.groupby("component_name")
+        .agg(
+            avg_daily_demand=("daily_demand", "mean"),
+            std_demand=("daily_demand", "std"),
+            avg_lead_time=("lead_time_days", "mean"),
+            std_lead_time=("lead_time_days", "std"),
+            current_stock=("current_inventory", "last"),
+        )
+        .reset_index()
+    )
+
+    # Fill any NaNs resulting from single-row groups
+    metrics.fillna(0, inplace=True)
+
+    # 2. Calculate Combined Uncertainty (Demand Variability + Lead Time Volatility)
+    # Formula: sqrt( (Avg LT * Std_Demand^2) + (Avg_Demand^2 * Std_LT^2) )
+    metrics["combined_sigma"] = np.sqrt(
+        (metrics["avg_lead_time"] * (metrics["std_demand"] ** 2))
+        + ((metrics["avg_daily_demand"] ** 2) * (metrics["std_lead_time"] ** 2))
+    )
+
+    # 3. Calculate Safety Stock
+    # Formula: Z * Combined Sigma
+    metrics["safety_stock"] = np.ceil(
+        service_level_z * metrics["combined_sigma"]
+    ).astype(int)
+
+    # 4. Calculate Reorder Point (ROP)
+    # Formula: (Avg Daily Demand * Avg Lead Time) + Safety Stock
+    metrics["reorder_point"] = np.ceil(
+        (metrics["avg_daily_demand"] * metrics["avg_lead_time"])
+        + metrics["safety_stock"]
+    ).astype(int)
+
+    # 5. Determine Operational Action Status
+    def determine_status(row):
+        if row["current_stock"] <= row["reorder_point"]:
+            return "🔴 CRITICAL: Reorder Immediately"
+        elif row["current_stock"] <= (
+            row["reorder_point"] + (row["safety_stock"] * 0.5)
+        ):
+            return "🟡 WARNING: Low Stock"
+        return "🟢 HEALTHY: Stable Stock"
+
+    metrics["inventory_status"] = metrics.apply(determine_status, axis=1)
+
+    return metrics
+
+
+# =====================================================================
+# 🛠️ SIMULATION & TESTING WORKFLOW
+# =====================================================================
+if __name__ == "__main__":
+    print("⏳ Simulating semiconductor supply chain logs...")
+
+    # Simulating 30 days of data for 3 key electronics components
+    np.random.seed(42)
+    days = 30
+    components = ["AI Microchip (NVIDIA-spec)", "5G Transceiver", "Capacitor 10uF"]
+
+    simulated_data = []
+
+    for comp in components:
+        # Give each component unique demand patterns and lead-time volatility
+        if "Chip" in comp:
+            avg_demand, demand_std = 150, 25
+            avg_lt, lt_std = 14, 4  # Highly volatile semiconductor lead times
+            current_inv = 2200
+        elif "5G" in comp:
+            avg_demand, demand_std = 80, 15
+            avg_lt, lt_std = 7, 1
+            current_inv = 650  # Deliberately low to trigger an alert
+        else:
+            avg_demand, demand_std = 1200, 200
+            avg_lt, lt_std = 3, 0.5
+            current_inv = 5000
+
+        for day in range(1, days + 1):
+            simulated_data.append(
+                {
+                    "day": day,
+                    "component_name": comp,
+                    "daily_demand": max(
+                        0, int(np.random.normal(avg_demand, demand_std))
+                    ),
+                    "lead_time_days": max(
+                        1, round(np.random.normal(avg_lt, lt_std), 1)
+                    ),
+                    "current_inventory": max(
+                        0, current_inv - (day * avg_demand // 2)
+                    ),  # Simulating depletion
+                }
+            )
+
+    # Convert to DataFrame
+    df_raw = pd.DataFrame(simulated_data)
+
+    print("📊 Running inventory optimization engine...")
+    # Run the calculator (Targeting a 95% service level)
+    processed_metrics = calculate_inventory_metrics(df_raw, service_level_z=1.65)
+
+    # Display results
+    print("\n🚀 Optimization Results:")
+    print(
+        processed_metrics[
+            [
+                "component_name",
+                "avg_daily_demand",
+                "avg_lead_time",
+                "safety_stock",
+                "reorder_point",
+                "current_stock",
+                "inventory_status",
+            ]
+        ].to_string(index=False)
+    )
